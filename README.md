@@ -151,7 +151,7 @@ With 19 questions, one question moves a recall figure by about 5 points, so the 
 
 - **Page-aware chunking** – chunks never span two pages, so every citation points to one exact page.
 - **Numbered sources, not free-text citations** – the LLM cites `[S1]`, `[S2]`; the code maps tags to paper/page. Tags that don't exist are discarded, so the model cannot fabricate a reference.
-- **Explicit refusal** – the prompt requires a fixed refusal sentence when sources are insufficient, and `PP_MIN_SCORE` can refuse before the LLM is even called.
+- **Explicit refusal** – the prompt requires a fixed refusal sentence when sources are insufficient, `PP_MIN_SCORE` can refuse before the LLM is called, and answers without any valid source citation are refused. Valid citation tags establish source identity, not factual entailment.
 - **Two-stage retrieval** – fast bi-encoder search for 20 candidates, then a cross-encoder re-ranks them for precision.
 - **Swappable components** – embeddings and LLM are chosen by environment variables (Claude, local Ollama, or fully offline stubs for tests).
 - **One collection per chunking setting** – lets the evaluation compare configurations side by side without re-indexing.
@@ -164,9 +164,11 @@ With 19 questions, one question moves a recall figure by about 5 points, so the 
 
 ## Tests
 
-```powershell
-pytest
+```sh
+python -m pytest -q
 ```
+
+GitHub Actions runs the offline regression suite on Python 3.11 and 3.12 on pushes and pull requests. [View CI runs](https://github.com/Frederick-tharun/PaperPilot/actions/workflows/ci.yml). CI installs dependencies but does not require API keys, hosted LLMs, or model downloads.
 
 The tests run fully offline (generated PDFs, hash embeddings, extractive answer stub, mocked HTTP for arXiv, Semantic Scholar and OpenAlex) and cover chunking, retrieval, citation mapping, refusal, the evaluation code, the API, and topic research: query expansion and its fallback, source parsing and 429 backoff, deduplication, ranking, skipping papers without PDFs, backward-compatible metadata, topic filtering and the `/research` and `/topics` endpoints.
 
