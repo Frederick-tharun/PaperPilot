@@ -1,3 +1,8 @@
+from types import SimpleNamespace
+
+import pytest
+
+from paperpilot.prompts import REFUSAL
 from paperpilot.embeddings import HashEmbedder
 from paperpilot.evaluate import evaluate_retrieval
 from paperpilot.rag import RAGPipeline, extract_citations
@@ -39,3 +44,35 @@ def test_retrieval_evaluation_runs(indexed):
     results = evaluate_retrieval(indexed, [(40, 10)], [False], k=3, questions=questions, embedder=HashEmbedder())
     assert results[0].recall_at_k == 1.0
     assert (indexed.eval_dir / "results_retrieval.md").exists()
+
+
+@pytest.mark.parametrize("generated", [
+    "An unsupported answer with no references.",
+    "An answer with invented references [S0] and [S99].",
+    "",
+])
+def test_answer_without_valid_source_refuses(settings, generated):
+    source = Hit("c1", "paperA", "Echo states", 2, "Evidence text", 0.9)
+    retriever = SimpleNamespace(retrieve=lambda *args, **kwargs: [source])
+    llm = SimpleNamespace(generate=lambda *args: generated)
+
+    answer = RAGPipeline(settings, retriever, llm).ask("How does the reservoir work?")
+
+    assert answer.refused
+    assert answer.answer == REFUSAL
+    assert answer.citations == []
+    assert answer.sources == [source]
+
+
+def test_valid_source_tag_preserves_page_and_url(settings):
+    source = Hit("c1", "paperA", "Echo states", 2, "Evidence text", 0.9,
+                 url="https://example.org/paperA")
+    retriever = SimpleNamespace(retrieve=lambda *args, **kwargs: [source])
+    llm = SimpleNamespace(generate=lambda *args: "A cited claim [S1], repeated [S1].")
+
+    answer = RAGPipeline(settings, retriever, llm).ask("How does the reservoir work?")
+
+    assert not answer.refused
+    assert [(c.paper_id, c.page, c.url) for c in answer.citations] == [
+        ("paperA", 2, "https://example.org/paperA")
+    ]
