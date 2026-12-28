@@ -83,7 +83,11 @@ class RAGPipeline:
         text = self.llm.generate(SYSTEM_PROMPT, build_user_prompt(question, hits))
         refused = REFUSAL.lower().rstrip(".") in text.lower()
         citations = [] if refused else extract_citations(text, hits)
-        return Answer(question, text, refused=refused, citations=citations, sources=hits)
+        # A generated answer without any valid source tag is not a cited answer.
+        # Fail closed; tag validation alone does not establish factual entailment.
+        if not citations:
+            return Answer(question, REFUSAL, refused=True, sources=hits)
+        return Answer(question, text, refused=False, citations=citations, sources=hits)
 
 
 def format_answer(ans: Answer) -> str:
