@@ -10,7 +10,17 @@ Researchers spend time switching between academic search engines, removing dupli
 
 **Engineering evidence:** [three simulated workflow tests](eval/simulated_workflows.md) passed, covering discovery, failure recovery and evidence refusal. A separate 19-question benchmark reported 79% Recall@5 after reranking and 68% correct-page citations (different evaluated configurations). Neither benchmark is evidence of production usage or customer feedback.
 
-**Demo:** [browser capture workflow and downloadable screenshots/video artifacts](https://github.com/Frederick-tharun/PaperPilot/actions/workflows/demo.yml) (offline synthetic fixtures).
+## Product demo
+
+Actual browser captures of the Streamlit app running against the real FastAPI pipeline with explicitly labeled synthetic fixture papers and offline retrieval.
+
+[Watch the short demo video (MP4)](docs/demo/demo.mp4) · [Research results screenshot](docs/demo/02-recovery.png) · [Successful capture run](https://github.com/Frederick-tharun/PaperPilot/actions/runs/52291209213)
+
+![PaperPilot cited-answer interface, offline fixture](docs/demo/01-cited-answer.png)
+
+![PaperPilot research summary, offline fixture](docs/demo/02-recovery.png)
+
+[Full offline CI run (Python 3.11 and 3.12)](https://github.com/Frederick-tharun/PaperPilot/actions/runs/52291209207).
 
 ## Agent design
 
