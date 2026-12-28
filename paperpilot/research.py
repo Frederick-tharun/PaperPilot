@@ -2,7 +2,7 @@
 
 Pipeline:
   1. expand   the LLM turns the topic into 4-6 search queries (keyword fallback)
-  2. search   every query on every source (arXiv, Semantic Scholar, OpenAlex)
+  2. search   bounded source routing, circuit breaking and keyword recovery
   3. dedup    merge the same paper found twice (DOI -> arXiv id -> title)
   4. rank     embedding similarity(topic, title + abstract) + small citation bonus
   5. download open-access PDFs of the top N (skips papers already in the library)
@@ -210,6 +210,7 @@ class ResearchResult:
     used_llm: bool
     per_source: dict[str, int] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
+    decisions: list[str] = field(default_factory=list)
     candidates: int = 0
     duplicates_removed: int = 0
     without_pdf: int = 0
@@ -223,7 +224,8 @@ class ResearchResult:
     def summary(self) -> dict:
         return {
             "topic": self.topic, "queries": self.queries, "used_llm": self.used_llm,
-            "per_source": self.per_source, "errors": self.errors, "candidates": self.candidates,
+            "per_source": self.per_source, "errors": self.errors, "decisions": self.decisions,
+            "candidates": self.candidates,
             "duplicates_removed": self.duplicates_removed, "without_pdf": self.without_pdf,
             "already_known": self.already_known, "downloaded": len(self.downloaded),
             "failed": len(self.failed), "chunks_indexed": self.chunks_indexed,
@@ -257,29 +259,58 @@ def research(topic: str, max_papers: int = 40, settings: Settings | None = None,
     for q in queries:
         progress("expand", f"  query: {q}", None, None)
 
-    # 2. search
+    # 2. Bounded adaptive routing over the configured source allowlist.
     found: list[PaperCandidate] = []
-    for source in sources:
-        progress("search", f"Searching {source.name}", None, None)
-        count = 0
-        for q in queries:
+    opened: set[str] = set()
+    attempted: set[tuple[str, str]] = set()
+    known = known_papers(settings.papers_dir)
+
+    def decision(message: str) -> None:
+        result.decisions.append(message)
+        progress("search", message, None, None)
+
+    def search_source(source, batch):
+        failures = 0
+        result.per_source.setdefault(source.name, 0)
+        for q in batch:
+            key = (source.name, q.casefold())
+            if source.name in opened or key in attempted:
+                continue
+            attempted.add(key)
             try:
                 hits = source.search(q, settings.research_per_query)
-            except Exception as exc:  # one failing source/query must not stop the run
+            except Exception as exc:
+                failures += 1
                 result.errors.append(f"{source.name} / '{q}': {exc}")
-                progress("search", f"  {source.name} failed for '{q}': {exc}", None, None)
+                if failures >= 2:
+                    opened.add(source.name)
+                    decision(f"Circuit open: {source.name}; continue with other sources.")
                 continue
+            failures = 0
             found.extend(hits)
-            count += len(hits)
-        result.per_source[source.name] = count
-        progress("search", f"  {source.name}: {count} results", None, None)
+            result.per_source[source.name] += len(hits)
+        progress("search", f"  {source.name}: {result.per_source[source.name]} results", None, None)
+
+    for source in sources:
+        search_source(source, queries)
+    # A single recovery round if expansion yielded no downloadable new records.
+    # No unrestricted LLM tool execution or unbounded retry loop.
+    if not any(c.pdf_url and not is_known(c, known) for c in found):
+        fallback = keyword_query(topic)
+        if any(s.name not in opened and (s.name, fallback.casefold()) not in attempted for s in sources):
+            decision("No fresh open-access records; try the original topic keywords.")
+            if fallback not in result.queries:
+                result.queries.append(fallback)
+            for source in sources:
+                search_source(source, [fallback])
     result.candidates = len(found)
+    if not found:
+        decision("No search results; return an empty report rather than invent papers.")
 
     # 3. dedup
     unique, result.duplicates_removed = deduplicate(found)
     with_pdf = [c for c in unique if c.pdf_url]
     result.without_pdf = len(unique) - len(with_pdf)
-    known = known_papers(settings.papers_dir)
     fresh = [c for c in with_pdf if not is_known(c, known)]
     result.already_known = len(with_pdf) - len(fresh)
     progress("rank", f"{len(unique)} unique papers ({result.duplicates_removed} duplicates removed, "
@@ -288,26 +319,34 @@ def research(topic: str, max_papers: int = 40, settings: Settings | None = None,
 
     # 4. rank
     embedder = embedder or get_embedder(settings)
-    result.selected = rank(topic, fresh, embedder, settings)[:max_papers]
-    progress("rank", f"Selected the top {len(result.selected)} papers", None, None)
+    ranked = rank(topic, fresh, embedder, settings)
+    # Bound replacement attempts to at most twice the requested number.
+    candidates_to_try = ranked[:max(0, max_papers * 2)]
+    progress("rank", f"Ranked {len(ranked)} fresh papers; target {max_papers}", None, None)
 
     # 5. download
     settings.papers_dir.mkdir(parents=True, exist_ok=True)
     meta_path = settings.papers_dir / "metadata.jsonl"
-    total = len(result.selected)
+    total = min(max_papers, len(candidates_to_try))
     with meta_path.open("a", encoding="utf-8") as meta:
-        for i, cand in enumerate(result.selected, start=1):
-            progress("download", f"Downloading {i}/{total}: {cand.title[:80]}", i, total)
+        for i, cand in enumerate(candidates_to_try, start=1):
+            if len(result.downloaded) >= total:
+                break
+            result.selected.append(cand)
+            progress("download", f"Attempt {i}: {cand.title[:80]}", len(result.downloaded), total)
             try:
                 save_pdf(cand.pdf_url, settings.papers_dir / f"{cand.paper_id}.pdf")
             except Exception as exc:  # paywalls, HTML instead of PDF, timeouts ...
                 result.failed.append(cand.paper_id)
-                progress("download", f"  skipped: {exc}", i, total)
+                result.decisions.append(f"Download failed for {cand.paper_id}; consider next ranked candidate.")
+                progress("download", f"  skipped: {exc}", len(result.downloaded), total)
+                if i < len(candidates_to_try):
+                    sleep(settings.download_delay)
                 continue
             meta.write(json.dumps(metadata_row(cand, topic), ensure_ascii=False) + "\n")
             meta.flush()
             result.downloaded.append(cand.paper_id)
-            if i < total:
+            if len(result.downloaded) < total and i < len(candidates_to_try):
                 sleep(settings.download_delay)  # be polite to the servers
 
     # 6. ingest (only the new papers)
@@ -337,6 +376,8 @@ def write_report(result: ResearchResult, settings: Settings) -> Path:
         f"- Downloaded: {len(result.downloaded)} · failed downloads: {len(result.failed)}",
         f"- Chunks indexed: {result.chunks_indexed}", "",
     ]
+    if result.decisions:
+        lines += ["## Routing and recovery", "", *[f"- {d}" for d in result.decisions], ""]
     if result.errors:
         lines += ["## Errors", "", *[f"- {e}" for e in result.errors], ""]
     lines += ["## Papers", "", "| # | Score | Title | Year | Sources | Status |", "|---|---|---|---|---|---|"]

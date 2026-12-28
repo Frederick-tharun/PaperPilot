@@ -1,12 +1,20 @@
-# PaperPilot 📄
+# PaperPilot | Evidence-driven research assistant
 
-**A retrieval-augmented generation (RAG) assistant that answers questions about research papers — and cites the exact paper and page for every claim.**
+Researchers spend time switching between academic search engines, removing duplicates, downloading open-access papers and checking whether a generated answer is supported. PaperPilot brings discovery, evidence indexing and cited question answering into one workflow.
 
-PaperPilot finds papers on **any topic you type** (searching arXiv, Semantic Scholar and OpenAlex), splits them into page-aware chunks, embeds them into a vector database, and answers questions with an LLM that is only allowed to use the retrieved passages. If the papers don't contain the answer, it says so instead of guessing.
+**What it delivers**
+- Search arXiv, Semantic Scholar and OpenAlex from a single research topic.
+- Recover from source failures and sparse search results; replace failed PDF downloads within a bounded attempt budget.
+- Index open-access PDFs by page and return answers with verifiable source references or decline when evidence is insufficient.
+- Track routing decisions, downloads and indexing through a Streamlit interface and FastAPI background jobs.
 
-The project includes a measurable **evaluation harness**: retrieval quality (Recall@k, MRR) across chunking strategies and re-ranking, plus citation accuracy and refusal behaviour of the full pipeline.
+**Engineering evidence:** [three simulated workflow tests](eval/simulated_workflows.md) passed, covering discovery, failure recovery and evidence refusal. A separate 19-question benchmark reported 79% Recall@5 after reranking and 68% correct-page citations (different evaluated configurations). Neither benchmark is evidence of production usage or customer feedback.
 
----
+**Demo:** [browser capture workflow and downloadable screenshots/video artifacts](https://github.com/Frederick-tharun/PaperPilot/actions/workflows/demo.yml) (offline synthetic fixtures).
+
+## Agent design
+
+The configured LLM expands the topic into validated search queries. A deterministic controller routes across an allowlisted set of academic APIs, opens a per-run circuit after two consecutive failures, retries the original keywords if no fresh open-access records are found, and tries the next ranked candidate when a PDF fails (at most twice the requested paper count). It records recovery decisions and returns partial/empty results rather than fabricating papers. This is a bounded agentic research workflow, not an unrestricted LLM tool-calling agent.
 
 ## Architecture
 
@@ -85,10 +93,10 @@ python -m paperpilot.rag "Which message passing architectures work best for mole
 What happens:
 
 1. **Query expansion** – the configured LLM (Claude or Ollama) turns the topic into 4–6 search queries covering synonyms, subtopics and method names. Its JSON output is validated; if it fails (or `PP_LLM=extractive`), a keyword query built from the topic is used.
-2. **Multi-source search** – every query runs on arXiv, Semantic Scholar and OpenAlex (`--sources arxiv,openalex` to choose). Rate limits (HTTP 429) are retried with backoff.
+2. **Multi-source search** – queries run across arXiv, Semantic Scholar and OpenAlex (`--sources arxiv,openalex` to choose). Rate limits (HTTP 429) are retried with backoff.
 3. **Deduplication** – the same paper found by several sources is merged by DOI, then arXiv id, then normalised title, keeping the record that has a PDF link.
-4. **Ranking** – `score = similarity(topic, title + abstract) + 0.03 · log(1 + citations)`; papers without an open-access PDF or already in the library are skipped; the top `--max` are kept.
-5. **Download** – polite (1 s delay), failures are skipped, nothing is downloaded twice. `metadata.jsonl` gets `source`, `topic`, `abstract`, `doi` and `relevance_score`.
+4. **Ranking** – `score = similarity(topic, title + abstract) + 0.03 · log(1 + citations)`; papers without an open-access PDF or already in the library are skipped; ranked candidates are considered until the download goal or attempt budget is reached.
+5. **Download** – polite (1 s delay), failed downloads trigger bounded replacement attempts; existing papers are skipped. `metadata.jsonl` gets `source`, `topic`, `abstract`, `doi` and `relevance_score`.
 6. **Indexing** – only the new papers are chunked and embedded; every chunk carries its topic, so you can search one topic or all of them.
 7. **Report** – `data/research/<topic-slug>.md` lists the queries, results per source, duplicates removed and every paper with its score and link.
 
@@ -164,7 +172,7 @@ With 19 questions, one question moves a recall figure by about 5 points, so the 
 ## Design decisions
 
 - **Page-aware chunking** – chunks never span two pages, so every citation points to one exact page.
-- **Numbered sources, not free-text citations** – the LLM cites `[S1]`, `[S2]`; the code maps tags to paper/page. Tags that don't exist are discarded, so the model cannot fabricate a reference.
+- **Numbered sources, not free-text citations** – the LLM cites `[S1]`, `[S2]`; the code maps tags to paper/page. Tags that don't exist are discarded, so invalid source tags do not become citation objects.
 - **Explicit refusal** – the prompt requires a fixed refusal sentence when sources are insufficient, `PP_MIN_SCORE` can refuse before the LLM is called, and answers without any valid source citation are refused. Valid citation tags establish source identity, not factual entailment.
 - **Two-stage retrieval** – fast bi-encoder search for 20 candidates, then a cross-encoder re-ranks them for precision.
 - **Swappable components** – embeddings and LLM are chosen by environment variables (Claude, local Ollama, or fully offline stubs for tests).
@@ -203,3 +211,7 @@ PaperPilot/
 ## Possible extensions
 
 More paper sources (PubMed, CORE), hybrid search (BM25 + vectors), streaming answers, LLM-as-judge for answer faithfulness, conversation memory, and support for uploading your own PDFs through the UI.
+
+## Limitations
+
+No verified external user study or production deployment is claimed. Provider availability and open-access PDF quality vary; results may be incomplete. Citation identity is not proof of factual entailment. The controller does not perform unrestricted model-selected tool calls. The local API is not hardened for multi-tenant public deployment.

@@ -1,0 +1,40 @@
+name: Capture offline demo
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'scripts/capture_demo.py'
+      - 'scripts/demo_api.py'
+      - 'app/streamlit_app.py'
+      - 'paperpilot/research.py'
+      - '.github/workflows/demo.yml'
+permissions:
+  contents: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      ANONYMIZED_TELEMETRY: 'False'
+      PP_DEMO_FIXTURES: '1'
+      PP_API_URL: http://127.0.0.1:8000
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pymupdf chromadb arxiv requests python-dotenv fastapi uvicorn streamlit pytest httpx playwright
+      - run: python -m playwright install --with-deps chromium
+      - name: Run real app and capture fixture workflows
+        run: |
+          python -m uvicorn scripts.demo_api:app --host 127.0.0.1 --port 8000 > /tmp/api.log 2>&1 &
+          python -m streamlit run app/streamlit_app.py --server.headless true --server.address 127.0.0.1 > /tmp/ui.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fs http://127.0.0.1:8000/health && curl -fs http://127.0.0.1:8501/_stcore/health; then break; fi
+            sleep 2
+          done
+          python scripts/capture_demo.py || { cat /tmp/api.log /tmp/ui.log; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: paperpilot-offline-demo
+          path: demo-capture/

@@ -25,7 +25,11 @@ STAGES = {"expand": "Expanding the topic into search queries",
 
 st.set_page_config(page_title="PaperPilot", page_icon="📄", layout="centered")
 st.title("📄 PaperPilot")
-st.caption("Ask questions about research papers. Every answer cites paper and page.")
+st.caption("Ask questions about research papers. Answers include paper and page references; unsupported questions may be declined.")
+
+
+if os.getenv("PP_DEMO_FIXTURES") == "1":
+    st.info("Offline demonstration · synthetic paper fixtures, not real user or live-provider results.")
 
 
 def load_topics() -> list[dict]:
@@ -89,7 +93,7 @@ with ask_tab:
 
 # ---------------------------------------------------------------- Research
 with research_tab:
-    st.write("Type any research topic. PaperPilot expands it into several searches, queries three "
+    st.write("Type any research topic. PaperPilot expands it into several searches, routes searches across three "
              "paper databases, removes duplicates, ranks by relevance, downloads open-access PDFs "
              "and indexes them so you can ask questions right away.")
     topic = st.text_input("Topic", placeholder="graph neural networks for drug discovery")
@@ -134,6 +138,12 @@ with research_tab:
         st.caption("Queries: " + " · ".join(r["queries"]) +
                    f"  \nDuplicates removed: {r['duplicates_removed']} · without PDF: {r['without_pdf']} · "
                    f"already in library: {r['already_known']} · report: `{r['report_path']}`")
+        if r.get("decisions") or r.get("errors"):
+            with st.expander("Routing and recovery", expanded=True):
+                for d in r.get("decisions", []):
+                    st.write(d)
+                for e in r.get("errors", []):
+                    st.warning(e)
         with st.expander("Papers", expanded=True):
             for p in r["papers"]:
                 mark = "✅" if p["downloaded"] else "⚠️"
