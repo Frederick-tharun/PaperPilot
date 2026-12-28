@@ -57,7 +57,21 @@ python -m paperpilot.ingest                # chunks + embeddings into data/chrom
 python -m paperpilot.rag "How is the spectral radius of an echo state network chosen?"
 ```
 
-On macOS/Linux use `source .venv/bin/activate` and `cp` instead of `copy`.
+### macOS / Linux
+
+```bash
+cd PaperPilot
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+
+cp .env.example .env        # then open .env and add your ANTHROPIC_API_KEY
+                            # (or set PP_LLM=ollama to use a free local model)
+
+python -m paperpilot.download --max 50
+python -m paperpilot.ingest
+python -m paperpilot.rag "How is the spectral radius of an echo state network chosen?"
+```
 
 ## Research any topic
 
